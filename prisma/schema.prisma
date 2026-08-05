@@ -1,0 +1,203 @@
+generator client {
+  provider        = "prisma-client"
+  output          = "../generated/prisma"
+}
+
+datasource db {
+  provider  = "postgresql"
+}
+
+// NextAuth standard models
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// App Models
+
+enum Role {
+  USER
+  DOCTOR
+  STAFF
+  ADMIN
+}
+
+enum AccountType {
+  PERSONAL
+  CLINICAL
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users         User[]
+  patients      Patient[]
+  prescriptions Prescription[]
+  auditLogs     AuditLog[]
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+
+  accountType AccountType @default(PERSONAL)
+  role        Role        @default(USER)
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  accounts              Account[]
+  sessions              Session[]
+  auditLogs             AuditLog[]
+  personalPatients      Patient[]      @relation("PersonalPatients")
+  uploadedPrescriptions Prescription[] @relation("UploadedPrescriptions")
+}
+
+model Patient {
+  id        String    @id @default(cuid())
+  name      String
+  dob       DateTime?
+  gender    String?
+  phone     String?
+  patientId String?   @unique // Clinical system ID
+
+  // Ownership (either belongs to an Org or a Personal User)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  userId String?
+  user   User?   @relation("PersonalPatients", fields: [userId], references: [id])
+
+  prescriptions Prescription[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+}
+
+enum VerificationStatus {
+  REVIEW_REQUIRED
+  VERIFIED
+}
+
+model Prescription {
+  id String @id @default(cuid())
+
+  patientId String?
+  patient   Patient? @relation(fields: [patientId], references: [id])
+
+  doctorName       String?
+  prescriptionDate DateTime?
+
+  // OCR and Extraction Data
+  originalImagePath String
+  rawOcrText        String?
+  aiSummary         String?
+
+  status VerificationStatus @default(REVIEW_REQUIRED)
+
+  // Ownership
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  createdById String
+  createdBy   User   @relation("UploadedPrescriptions", fields: [createdById], references: [id])
+
+  medications Medication[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // PostgreSQL GIN indexing for full-text search will be created manually via migration,
+  // but we add a standard BTree index here for exact matches if needed.
+  // Actually, fullTextSearchPostgres allows querying without index, but GIN is faster.
+  // For V1, no index is fine for small DBs, or Prisma doesn't natively support @@index([rawOcrText(ops: raw("gin"))]) without raw SQL.
+}
+
+enum ExtractionStatus {
+  AI_GENERATED
+  USER_CORRECTED
+  VERIFIED
+}
+
+model Medication {
+  id String @id @default(cuid())
+
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+
+  name         String
+  strength     String?
+  dosage       String?
+  frequency    String?
+  duration     String?
+  route        String?
+  timing       String?
+  instructions String?
+
+  status     ExtractionStatus @default(AI_GENERATED)
+  confidence Float?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+}
+
+model AuditLog {
+  id String @id @default(cuid())
+
+  action String // e.g., PRESCRIPTION_UPLOADED, OCR_COMPLETED, PRESCRIPTION_VERIFIED
+
+  actorId String?
+  actor   User?   @relation(fields: [actorId], references: [id])
+
+  entity   String // e.g., PRESCRIPTION, PATIENT
+  entityId String
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  metadata       String? // JSON string
+
+  timestamp DateTime @default(now())
+}
